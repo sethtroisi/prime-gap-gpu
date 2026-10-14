@@ -50,6 +50,9 @@ using namespace std::chrono;
 
 const uint32_t COMPRESS_BYTES_PER_THREAD = 256;
 
+const bool NEG_INV_K_ON_HOST = false;
+
+
 // support routines
 inline void cuda_check(cudaError_t status, const char *action=NULL, const char *file=NULL, int32_t line=0) {
   // check for cuda errors
@@ -64,18 +67,71 @@ inline void cuda_check(cudaError_t status, const char *action=NULL, const char *
 #define CUDA_CHECK(action) cuda_check(action, #action, __FILE__, __LINE__)
 
 
-// __device__ uint32_t mod2310(uint32_t n) {
-//     // magic constant from "Division by Invariant Integers using Multiplication"
-//     const uint32_t magic_2310 = 1903916239;
-//     const int32_t shift = 10;
-//     // mult.hi.u32 = upper 32 bits of u32, u32 multiplication
-//     uint32_t q;
-//     asm("mul.hi.u32 %0, %1, %2;" : "=r"(q) : "r"(n), "r"(magic_2310));
-//     q >>= shift;
-//     //assert( q == (m_temp / 2310) );
-//     return n - q * 2310;
-// }
+/**
+ * Return a^-1 mod p
+ * a^-1 * a mod p = 1
+ * assumes that gcd(a, p) = 1
+ */
+__host__ __device__
+int32_t invert(int32_t a, int32_t p) {
+    // Use extended euclidean algorithm to get
+    // a * x + p * y = 1
+    // inverse of a is then x
+    int x = 1, y = 0;
+    int x1 = 0, y1 = 1, a1 = a, p1 = p;
+    while (p1) {
+        int32_t q = a1 / p1;
 
+        int32_t t = x1;
+        x1 = x - q * x1;
+        x = t;
+
+        t = y1;
+        y1 = y - q * y1;
+        y = t;
+
+        t = p1;
+        p1 = a1 - q * p1;
+        a1 = t;
+    }
+    return x < 0 ? (p + x) : x;
+}
+
+
+
+__global__ void build_inverses(
+    const uint32_t num_K_primes,
+    const uint32_t __restrict__ *K_primes,
+
+    const uint32_t num_primes,
+    const uint32_t __restrict__ *primes,
+    int32_t __restrict__ *neg_inv_Ks     // r^-1 mod p
+) {
+    const uint32_t threads = gridDim.x * blockDim.x;
+    const uint32_t thread_idx = blockIdx.x * blockDim.x + threadIdx.x;
+
+    uint32_t pi_0 = thread_idx;
+    for (uint32_t pi = pi_0; pi < num_primes; pi += threads) {
+        const int64_t prime = primes[pi];
+
+        // cgbn_rem_ui32 would be faster, but this plenty fast (XXms for 1e9)
+        uint64_t base_r = 1;
+        for (uint32_t ki = 0; ki < num_K_primes; ki++) {
+            uint64_t Kp = K_primes[ki];
+            base_r = (base_r * Kp) % prime;
+        }
+
+        const int64_t inv_K = invert(base_r, prime);
+        if ((inv_K * base_r) % prime != 1) {
+            printf("BAD INVERT: %ld -> %lu, %ld\n", prime, base_r, inv_K);
+        }
+        assert( (inv_K * base_r) % prime == 1 );
+        const int64_t neg_inv_K = (prime - inv_K) % prime;
+        assert( (neg_inv_K * base_r) % prime == (prime-1) );
+
+        neg_inv_Ks[pi] = neg_inv_K;
+    }
+}
 
 /** Called by host executed on device. */
 __global__ void wheel_kernel(
@@ -286,36 +342,6 @@ __global__ void large_primes_kernal(
 
 
 
-/**
- * Return a^-1 mod p
- * a^-1 * a mod p = 1
- * assumes that gcd(a, p) = 1
- */
-int32_t invert(int32_t a, int32_t p) {
-    // Use extended euclidean algorithm to get
-    // a * x + p * y = 1
-    // inverse of a is then x
-    int x = 1, y = 0;
-    int x1 = 0, y1 = 1, a1 = a, p1 = p;
-    while (p1) {
-        int32_t q = a1 / p1;
-
-        int32_t t = x1;
-        x1 = x - q * x1;
-        x = t;
-
-        t = y1;
-        y1 = y - q * y1;
-        y = t;
-
-        t = p1;
-        p1 = a1 - q * p1;
-        a1 = t;
-    }
-    return x < 0 ? (p + x) : x;
-}
-
-
 GPUSieve::GPUSieve(const struct Config& config) {
     // ----- Sieve stats & Merit Stuff
     init_K(config, K);
@@ -337,6 +363,7 @@ GPUSieve::GPUSieve(const struct Config& config) {
 
         { // Compute prime stuff and copy over
             vector<uint32_t> host_primes;
+            vector<uint32_t> host_K_primes;
             vector<int32_t> host_neg_inv_Ks;
 
             primesieve::iterator iter(3); // Ignore 2 which is weird
@@ -344,28 +371,32 @@ GPUSieve::GPUSieve(const struct Config& config) {
             assert( prime == 3 );
             num_primes = 0;
             for (; prime <= config.max_prime; prime = iter.next_prime()) {
-                if (prime <= config.p && (config.d % prime > 0))
-                    continue;
-
-                const uint64_t base_r = mpz_fdiv_ui(K, prime);
-                const int32_t inv_K = invert(base_r, prime);
-                if ((inv_K * base_r) % prime != 1) {
-                    printf("BAD INVERT: %u -> %lu, %d\n", prime, base_r, inv_K);
-                }
-                assert( (inv_K * base_r) % prime == 1 );
-                const int64_t neg_inv_K = (prime - inv_K) % prime;
-                assert( (neg_inv_K * base_r) % prime == (prime-1) );
-
-                if (prime <= config.p) {
-                    assert( config.d % prime == 0 );
-                    d_neg_inv_K.emplace_back(prime, neg_inv_K);
+                if (prime <= config.p && (config.d % prime > 0)) {
+                    host_K_primes.push_back(prime);
                     continue;
                 }
 
-                host_primes.push_back(prime);
-                host_neg_inv_Ks.push_back(neg_inv_K);
+                if (prime <= config.p || NEG_INV_K_ON_HOST) {
+                    const uint64_t base_r = mpz_fdiv_ui(K, prime);
+                    const int32_t inv_K = invert(base_r, prime);
+                    if ((inv_K * base_r) % prime != 1) {
+                        printf("BAD INVERT: %u -> %lu, %d\n", prime, base_r, inv_K);
+                    }
+                    assert( (inv_K * base_r) % prime == 1 );
+                    const int64_t neg_inv_K = (prime - inv_K) % prime;
+                    assert( (neg_inv_K * base_r) % prime == (prime-1) );
+
+                    if (prime <= config.p) {
+                        assert( config.d % prime == 0 );
+                        d_neg_inv_K.emplace_back(prime, neg_inv_K);
+                        continue;
+                    }
+                    host_neg_inv_Ks.push_back(neg_inv_K);
+                }
                 num_primes += 1;
+                host_primes.push_back(prime);
             }
+
             //printf("Processed %u primes\n", num_primes);
             num_medium_primes = std::distance(host_primes.begin(),
                     std::lower_bound(host_primes.begin(), host_primes.end(), config.m_inc / 2));
@@ -376,11 +407,28 @@ GPUSieve::GPUSieve(const struct Config& config) {
             CUDA_CHECK(cudaMallocAsync(&primes, bytes, runner));
             CUDA_CHECK(cudaMemcpyAsync(primes, host_primes.data(), bytes, cudaMemcpyHostToDevice, runner));
 
-            CUDA_CHECK(cudaMallocAsync(&neg_inv_Ks, bytes, runner));
-            CUDA_CHECK(cudaMemcpyAsync(neg_inv_Ks, host_neg_inv_Ks.data(), bytes, cudaMemcpyHostToDevice, runner));
+            uint32_t *K_primes;
+            const size_t K_bytes = sizeof(uint32_t) * host_K_primes.size();
+            CUDA_CHECK(cudaMallocAsync(&K_primes, K_bytes, runner));
+            CUDA_CHECK(cudaMemcpyAsync(K_primes, host_K_primes.data(), K_bytes, cudaMemcpyHostToDevice, runner));
 
             // After reading https://docs.nvidia.com/cuda/cuda-runtime-api/api-sync-behavior.html#api-sync-behavior
             // I believe memcpyAsync is only async for GPU and CPU is sync with respect to the host.
+            CUDA_CHECK(cudaMallocAsync(&neg_inv_Ks, bytes, runner));
+            if (NEG_INV_K_ON_HOST) {
+                CUDA_CHECK(cudaMemcpyAsync(neg_inv_Ks, host_neg_inv_Ks.data(), bytes, cudaMemcpyHostToDevice, runner));
+            } else {
+                auto T0 = high_resolution_clock::now();
+                build_inverses<<<GRID_SIZE, BLOCK_SIZE, 0, runner>>>(
+                        host_K_primes.size(),
+                        K_primes,
+                        num_primes,
+                        primes,
+                        neg_inv_Ks);
+                cudaStreamSynchronize(runner);
+                auto inverse_ms = duration_cast<milliseconds>(high_resolution_clock::now() - T0).count();
+                printf("\tbuild_inverse<<<...>>> took %lu ms\n", inverse_ms);
+            }
         }
 
         composite_bytes = sizeof(char) * config.m_inc / 2 + 2;
