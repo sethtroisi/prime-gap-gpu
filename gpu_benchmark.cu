@@ -145,7 +145,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    config.m_start = 1'000'000ul;
+    config.m_start = 10'000'000'000ul;
 
     printf("TESTING PRIMES ON GPU\n");
     printf("BITS=%d\n", BITS);
@@ -172,7 +172,7 @@ int main(int argc, char* argv[]) {
     while (is_running) {
         usleep(2'000'000); // 2seconds;
         double total_t = duration<double>(high_resolution_clock::now() - start_t).count();
-        printf("\ttotal tests     : %'lu (%.1f%% prime) (%'u/sec)\n",
+        printf("\ttotal tests     : %'lu (%.3f%% prime) (%'u/sec)\n",
                 global_stats.total_prp_tests,
                 100.0 * global_stats.total_primes / global_stats.total_prp_tests,
                 (uint32_t) (global_stats.total_prp_tests / total_t));
@@ -185,10 +185,11 @@ int main(int argc, char* argv[]) {
     double total_t = duration<double>(high_resolution_clock::now() - start_t).count();
     setlocale(LC_NUMERIC, "");
     printf("\nGPU Timings (%.0f seconds):\n", total_t);
-    printf("\ttotal tests     : %'lu (%.1f%% prime) (%'u/sec)\n",
+    printf("\ttotal tests     : %'lu (%.1f%% prime) (%'u/sec) (%u#/%u)\n",
             global_stats.total_prp_tests,
             100.0 * global_stats.total_primes / global_stats.total_prp_tests,
-            (uint32_t) (global_stats.total_prp_tests / total_t));
+            (uint32_t) (global_stats.total_prp_tests / total_t),
+            config.p, config.d);
     printf("\ttotal batches   : %'lu (%.5f secs/batch)\n",
             global_stats.batches_run, total_t / global_stats.batches_run);
     printf("\tfilling batches : %.1f seconds (%.1f%%)\n",
