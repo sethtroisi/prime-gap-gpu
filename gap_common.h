@@ -67,7 +67,7 @@ struct Config {
 class Args
 {
     public:
-        enum Pr { SEARCH_GPU };
+        enum Pr { SEARCH_GPU, BENCHMARK };
 
         static void show_usage(char* name, Pr program);
         static Config argparse(int argc, char* argv[], Pr program);

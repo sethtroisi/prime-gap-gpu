@@ -16,7 +16,9 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <iostream>
 #include <thread>
+#include <vector>
 
 
 #include <gmp.h>
@@ -27,6 +29,8 @@
 
 
 using namespace std::chrono;
+using std::cout;
+using std::endl;
 
 //*************************************************************************** //
 //**********************************GLOBALS********************************** //
@@ -83,8 +87,8 @@ void run_benchmark_thread(const struct Config og_config) {
     init_K(og_config, K);
 
     // Partial copy of GPUBatch
-    vector<int>  result(N, 0);
-    vector<mpz_t*> z;
+    std::vector<int>  result(N, 0);
+    std::vector<mpz_t*> z;
     // XXX: This is an ugly hack because you can't create mpz_t vector easily
     mpz_t *z_array;
     z_array = (mpz_t *) malloc(N * sizeof(mpz_t));
@@ -134,12 +138,14 @@ void run_benchmark_thread(const struct Config og_config) {
 
 
 int main(int argc, char* argv[]) {
-    Config config = Args::argparse(argc, argv, Args::Pr::SEARCH_GPU);
+    Config config = Args::argparse(argc, argv, Args::Pr::BENCHMARK);
 
     if (config.valid == 0) {
-        Args::show_usage(argv[0], Args::Pr::SEARCH_GPU);
+        Args::show_usage(argv[0], Args::Pr::BENCHMARK);
         return 1;
     }
+
+    config.m_start = 1'000'000ul;
 
     printf("TESTING PRIMES ON GPU\n");
     printf("BITS=%d\n", BITS);

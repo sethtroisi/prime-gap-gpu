@@ -115,7 +115,7 @@ def find_possible_records(args):
                 continue
 
             new_merit = gap / N_log
-            if new_merit > 34 or i >= 50:
+            if i >= 50:
                 break
 
             i += 1
@@ -197,6 +197,7 @@ def print_record_gaps(args, gaps):
             if size <= 100000 and new_merit < 10.7:
                 continue
 
+            # TODO do all of these in one query.
             existing = conn.execute(
                 'SELECT merit,primedigits,startprime,discoverer FROM gaps WHERE'
                 ' gapsize=?', (size,)).fetchone()
@@ -215,8 +216,9 @@ def print_record_gaps(args, gaps):
             is_same = existing[2].replace(" ", "") in startprime.replace(" ", "")
             is_own_record = existing[3] == args.whoami
 
-            if is_same and not is_own_record:
-                print("\tREDISCOVERED | {:70s}\n\t         OLD | {})".format(raw_data, existing))
+            if is_same:
+                #if not is_own_record:
+                #    print("\tREDISCOVERED | {:70s}\n\t         OLD | {})".format(raw_data, existing))
                 continue
 
             # If obvious not an improvement don't call parse(...)
@@ -236,20 +238,17 @@ def print_record_gaps(args, gaps):
                 # if not is_same and improvement < 6e-3:
                 #    print("Close:", existing[2], "vs newer", startprime)
 
-                improvements[size] = (improvement, existing)
-                record_lines.append(raw_data)
-
                 if is_own_record:
                     own_records.append(raw_data)
                     ith = len(own_records)
                     print(f"\tReplacing a personal record | {raw_data}\n\t{' '*27} | {existing[2]}")
-                    special = ith in (1, 2, 5, 10, 20, 50) or ith % 100 == 0
-                    if not special:
-                        continue
+                    #special = ith in (1, 2, 5, 10, 20, 50) or ith % 100 == 0
+                    #if not special:
+                    #    continue
 
-                #print("\tRecord {:5} | {:70s} | Gap={:<6} (old: {:.2f}{} +{:.2f})".format(
-                #    str(len(own_records)) + "*" if is_same else len(record_lines), gap[4], size,
-                #    existing[0], " by you" * is_own_record, new_merit - existing[0]))
+                improvements[size] = (improvement, existing)
+                record_lines.append(raw_data)
+
 
         if record_lines:
             if args.sort:
