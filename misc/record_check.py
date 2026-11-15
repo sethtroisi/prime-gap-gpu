@@ -106,7 +106,7 @@ def find_possible_records(args):
 
         possible = conn.execute(
             'SELECT gapsize,merit,startprime FROM gaps WHERE'
-            ' primedigits>? LIMIT 400', (digits,)).fetchall()
+            ' primedigits>? ORDER by gapsize asc LIMIT 400', (digits,)).fetchall()
 
         i = 0
         for gap, merit, old in possible:

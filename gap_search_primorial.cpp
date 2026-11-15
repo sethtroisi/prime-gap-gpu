@@ -1257,6 +1257,7 @@ void prime_gap_test(struct Config config) {
     mpz_t K;
     init_K(config, K);
 
+    // TODO replace 1000 with 2 days work.
     gpu_state_and_checks(K, config.m_start + 1000 * config.m_inc);
 
     is_running = true;
