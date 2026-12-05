@@ -23,6 +23,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <unistd.h>
 #include <utility>
@@ -331,9 +332,10 @@ void sieve_interval_cpu(const uint64_t m,
     // otherwise m * neg_r < sieve_start
     assert(m > ofs.p_and_neg_r.back().first);
 
-    // Otherwise I need to do something different here
-    // Technically should check m * K_mod_d < 60 bits
-    assert(std::log2(m) + std::log2(ofs.p_and_neg_r.back().first) < 60);
+    // Ensure m * neg_r and (m * K_mod_d + sieve_start) don't overflow uint64_t.
+    [[maybe_unused]] uint64_t max_mult = std::max<uint64_t>(
+            ofs.p_and_neg_r.back().first, ofs.K_mod_d);
+    assert(m <= (std::numeric_limits<uint64_t>::max() - sieve_start) / max_mult);
 
     uint64_t D = ofs.D;
 
@@ -360,7 +362,7 @@ void sieve_interval_cpu(const uint64_t m,
         }
     } else {
         assert( sieve_start == 0);
-        uint64_t wheel_start = m * ofs.K_mod_d % D;
+        uint64_t wheel_start = (m * ofs.K_mod_d) % D;
         uint32_t w_n = ofs.d_wheel.size();
         // Looking for first number <= wheel_start
         int32_t w_i = ofs.d_wheel_next[wheel_start+1];

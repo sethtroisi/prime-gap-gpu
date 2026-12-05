@@ -120,8 +120,9 @@ int main(int argc, char* argv[]) {
             __GNU_MP_VERSION, __GNU_MP_VERSION_MINOR, __GNU_MP_VERSION_PATCHLEVEL);
     }
 
-    if (config.max_prime < 2'000'000 || 1'500'000'000 < config.max_prime) {
-        printf("\tmax_prime(%'ld) should be between 2M and 1.5B\n", config.max_prime);
+    // Primes and inverses must fit in signed int32_t (31 bits) in gpu_sieve / _invert.
+    if (config.max_prime < 2'000'000 || 2'100'000'000 < config.max_prime) {
+        printf("\tmax_prime(%'ld) should be between 2M and 2B\n", config.max_prime);
         return 1;
     }
 

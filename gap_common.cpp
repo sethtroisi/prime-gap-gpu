@@ -385,12 +385,6 @@ Config Args::argparse(int argc, char* argv[], Pr program) {
         cout << "mstart must be greater than 0: " << config.m_start << endl;
     }
 
-    int64_t last_m = config.m_start + 1000 * config.m_inc;
-    if (last_m <= 0 || last_m > 10'000'000'000'001 ) {
-        config.valid = 0;
-        cout << "mstart + 1000 * minc must be <= 1e13" << endl;
-    }
-
     if (config.m_inc <= 0) {
         config.valid = 0;
         cout << "m_inc must be greater than 0: " << config.m_inc << endl;
@@ -400,22 +394,24 @@ Config Args::argparse(int argc, char* argv[], Pr program) {
         cout << "m_inc must be less than 2B " << config.m_inc << endl;
     }
 
+    // overflow.cpp multiplies m * neg_r (neg_r < OVERFLOW_SIEVE_LIMIT = 150,000) in uint64_t,
+    // which overflows above UINT64_MAX / 150,000 (~1.23e14).
+    const uint64_t MAX_LAST_M = 100'000'000'000'000;
+    if (config.m_start > MAX_LAST_M ||
+            (config.m_inc < std::numeric_limits<int32_t>::max() &&
+             config.m_start + 1000 * config.m_inc > MAX_LAST_M)) {
+        config.valid = 0;
+        cout << "mstart + 1000 * minc must be <= 1e14" << endl;
+    }
+
     if (config.max_prime < 1'000) {
         config.valid = 0;
         cout << "max_prime must be set" << endl;
     }
+    // Primes and inverses must fit in signed int32_t (31 bits) in gpu_sieve / _invert.
     if (config.max_prime > 2'000'000'000) {
         config.valid = 0;
         cout << "max_prime > 2B not supported" << endl;
-    }
-
-    if (0) { // Not needed anymore?
-        uint64_t max_m = std::numeric_limits<int64_t>::max() / config.max_prime;
-        if (max_m < 1000 || max_m <= (size_t) (last_m + 1000)) {
-            config.valid = 0;
-            printf("max_prime * last_m(%ld) would overflow int64, log2(...) = %.3f\n",
-                last_m, log2(1.0 * last_m * config.max_prime));
-        }
     }
 
     {
