@@ -133,8 +133,6 @@ class mr_params_t {
 template<class params>
 class miller_rabin_t {
   public:
-  static const uint32_t window_bits=params::WINDOW_BITS;  // used a lot, give it an instance variable
-
   // Definition of instance_t type.  Note, the size of instance_t is not a multiple of 128-bytes, so array loads and stores
   // will not be 128-byte aligned.  It's ok in this example, because there are so few loads and stores compared to compute,
   // but using non-128-byte aligned types could be a performance limiter for different load/store/compute balances.
@@ -147,8 +145,6 @@ class miller_rabin_t {
   typedef cgbn_context_t<params::TPI, params>    context_t;
   typedef cgbn_env_t<context_t, params::BITS>    env_t;
   typedef typename env_t::cgbn_t                 bn_t;
-  typedef typename env_t::cgbn_local_t           bn_local_t;
-  typedef typename env_t::cgbn_wide_t            bn_wide_t;
 
   context_t _context;
   env_t     _env;
@@ -157,93 +153,102 @@ class miller_rabin_t {
   __device__ __forceinline__ miller_rabin_t(cgbn_monitor_t monitor, cgbn_error_report_t *report, int32_t instance) : _context(monitor, report, (uint32_t)instance), _env(_context), _instance(instance) {
   }
 
-  __device__ __forceinline__ void powm(bn_t &x, const bn_t &power, const bn_t &modulus) {
-    bn_t       t;
-    bn_local_t window[1<<window_bits];
-    int32_t    index, position, offset;
-    uint32_t   np0;
-
-    // conmpute x^power mod modulus, using the fixed window algorithm
-    // requires:  x<modulus,  modulus is odd
-
-    // compute x^0 (in Montgomery space, this is just 2^BITS - modulus)
-    cgbn_negate(_env, t, modulus);
-    cgbn_store(_env, window+0, t);
-
-    // convert x into Montgomery space, store into window table
-    np0=cgbn_bn2mont(_env, x, x, modulus);
-    cgbn_store(_env, window+1, x);
-    cgbn_set(_env, t, x);
-
-    // compute x^2, x^3, ... x^(2^window_bits-1), store into window table
-    #pragma nounroll
-    for(index=2;index<(1<<window_bits);index++) {
-      cgbn_mont_mul(_env, x, x, t, modulus, np0);
-      cgbn_store(_env, window+index, x);
-    }
-
-    // find leading high bit
-    position=params::BITS - cgbn_clz(_env, power);
-
-    // break the exponent into chunks, each window_bits in length
-    // load the most significant non-zero exponent chunk
-    offset=position % window_bits;
-    if(offset==0)
-      position=position-window_bits;
-    else
-      position=position-offset;
-    index=cgbn_extract_bits_ui32(_env, power, position, window_bits);
-    cgbn_load(_env, x, window+index);
-
-    // process the remaining exponent chunks
-    while(position>0) {
-      // square the result window_bits times
-      #pragma nounroll
-      for(int sqr_count=0;sqr_count<window_bits;sqr_count++)
-        cgbn_mont_sqr(_env, x, x, modulus, np0);
-
-      // multiply by next exponent chunk
-      position=position-window_bits;
-      index=cgbn_extract_bits_ui32(_env, power, position, window_bits);
-      cgbn_load(_env, t, window+index);
-      cgbn_mont_mul(_env, x, x, t, modulus, np0);
-    }
-
-    // we've processed the exponent now, convert back to normal space
-    cgbn_mont2bn(_env, x, x, modulus, np0);
+  /**
+   * Reduces x from [0, 2*modulus) to [0, modulus) via a conditional subtraction.
+   * Needed because cgbn_mont_sqr doesn't unconditionally normalize.
+   */
+  __device__ __forceinline__ void normalize(bn_t &x, const bn_t &modulus) {
+    bn_t t;
+    if (cgbn_sub(_env, t, x, modulus) == 0)
+      cgbn_set(_env, x, t);
   }
 
-  __device__ __forceinline__ uint32_t miller_rabin(const bn_t &candidate) {
-    int       trailing, count;
-    bn_t      x, power, minus_one;
-    bn_wide_t w;
+  /** Computes (2 * x) mod modulus for 0 <= x < modulus. */
+  __device__ __forceinline__ void double_mod(bn_t &x, const bn_t &modulus) {
+    if(cgbn_add(_env, x, x, x) != 0)
+      cgbn_sub(_env, x, x, modulus);
+    else
+      normalize(x, modulus);
+  }
 
+  /**
+   * Computes 1 in montgomery form without division: e.g R mod modulus, R = 2^UNPADDED_BITS
+   * Starts at 2^top_bit < modulus and doubles up to R.
+   * Doing this without division allows for TPI=1 and TPI
+   */
+  __device__ __forceinline__ void compute_one_in_mont(bn_t &one_mont, const bn_t &modulus) {
+    uint32_t top_bit = params::BITS - cgbn_clz(_env, modulus) - 1;
+
+    cgbn_set_ui32(_env, one_mont, 0);
+    cgbn_insert_bits_ui32(_env, one_mont, one_mont, top_bit, 1, 1);
+    #pragma nounroll
+    for(uint32_t i = top_bit; i < env_t::UNPADDED_BITS; i++) {
+      double_mod(one_mont, modulus);
+    }
+  }
+
+  // Computes 2^power in Montgomery form (0 <= x < modulus) via left-to-right square-and-double.
+  // Avoids local-memory window tables and mont_mul calls by replacing base-2 multiplies with double_mod.
+  __device__ __forceinline__ void powm_base2_mont(bn_t &x, const bn_t &power, const bn_t &modulus,
+                                                  const bn_t &one_mont, uint32_t np0) {
+    int32_t bit=params::BITS - cgbn_clz(_env, power) - 1;
+
+    cgbn_set(_env, x, one_mont);
+    double_mod(x, modulus);
+
+    #pragma nounroll
+    for(int32_t i=bit-1;i>=0;i--) {
+      cgbn_mont_sqr(_env, x, x, modulus, np0);
+      normalize(x, modulus);
+      if(cgbn_extract_bits_ui32(_env, power, i, 1)!=0)
+        double_mod(x, modulus);
+    }
+  }
+
+  /**
+   * Tests if odd candidate is a probable prime.
+   * Returns 1 (probable prime), 0 (composite)
+   */
+  __device__ __forceinline__ uint32_t miller_rabin(const bn_t &candidate) {
+    uint32_t trailing, np0;
+    bn_t     x, power, one_mont, minus_one_mont;
+
+    //  candidate - 1 = 2^trailing * power with power = odd
     cgbn_sub_ui32(_env, power, candidate, 1);
     trailing=cgbn_ctz(_env, power);
     cgbn_rotate_right(_env, power, power, trailing);
 
-    // do single round Fermat, base 2, test
-    cgbn_set_ui32(_env, x, /*base*/ 2);
-    powm(x, power, candidate);
-    cgbn_sub_ui32(_env, minus_one, candidate, 1);
-    if(!cgbn_equals_ui32(_env, x, 1) && !cgbn_equals(_env, x, minus_one)) {
-      // x is neither 1, nor candidate-1
-      if(trailing==1)
-        return 0;
+    // Avoid cgbn_bn2mont (which uses division and restricts TPI >= 4)
+    // replaces:
+    //   cgbn_set_ui32(_env, one_mont, 1);
+    //   np0 = cgbn_bn2mont(_env, one_mont, one_mont, candidate);
+    np0 = -cgbn_binary_inverse_ui32(_env, cgbn_get_ui32(_env, candidate));
+    compute_one_in_mont(one_mont, candidate);
+    cgbn_sub(_env, minus_one_mont, candidate, one_mont);
 
-      // in the case of random data, trailing=ctz(candidate-1) is on average quite small.  If trailing is large,
-      // then you might want to do the reduction with Barrett remainders or in Montgomery space.
-      count=trailing;
-      while(true) {
-        cgbn_sqr_wide(_env, w, x);
-        cgbn_rem_wide(_env, x, w, candidate);
-        if(cgbn_equals(_env, x, minus_one))
-          break;
-        if(--count==0 || cgbn_equals_ui32(_env, x, 1))
-          return 0;
-      }
+    // x = 2 ^ power
+    powm_base2_mont(x, power, candidate, one_mont, np0);
+    if (cgbn_equals(_env, x, one_mont))
+      return 1;
+
+    // x = 1 mod candidate => probable prime
+    if (cgbn_equals(_env, x, minus_one_mont))
+      return 1;
+
+    // Since x != 1, a prime must hit -1 at x^r for some for 0 <= r < trailing.
+    // return 1 (probable prime) if found, otherwise 0 (composite).
+    if (cgbn_equals(_env, x, minus_one_mont))
+      return 1;
+
+    #pragma nounroll
+    for(uint32_t r=1;r<trailing;r++) {
+      cgbn_mont_sqr(_env, x, x, candidate, np0);
+      normalize(x, candidate);
+      if (cgbn_equals(_env, x, minus_one_mont))
+        return 1;
     }
-    return 1;
+
+    return 0;
   }
 };
 
