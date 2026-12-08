@@ -54,7 +54,8 @@ const int BITS = 1024;
 #endif
 
 const int WINDOW_BITS = 4 + (BITS > 256) + (BITS > 512);
-const int THREADS_PER_INSTANCE = (BITS <= 512) ? 4 : 8;
+// [256, 512]: TPI=1, (512-1024]: TPI=2,  (1025,???]: TPI=4
+const int THREADS_PER_INSTANCE = 1 + (BITS > 512) + 2 * (BITS>1024);
 
 #endif // GPU_TESTING
 
@@ -63,7 +64,7 @@ const int THREADS_PER_INSTANCE = (BITS <= 512) ? 4 : 8;
  * GPU_BATCH_SIZE is 2^n | best is between 4K and 16K.
  */
 const size_t GPU_BATCHES = 3;
-const size_t GPU_BATCH_SIZE = 8 * 1024;
+const size_t GPU_BATCH_SIZE = 16 * 1024;
 
 
 

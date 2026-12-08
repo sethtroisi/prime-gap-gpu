@@ -4,6 +4,69 @@
 
 # Benchmarks
 
+## Dec 7th
+
+On several experiments
+
+```
+./gap_search_primorial -p 353 -d 2310 --minc 100'000'000 --max-prime 3000 --min-merit 30.0 --cpu-fraction 0.016 --cpu-threads 3 --mstart=13290117080489
+```
+
+```
+TESTING PRIMES ON GPU
+BITS=512
+PRP/BATCH=16384
+THREADS/PRP=1
+GPU_BATCHES=3
+
+GPUSieve(): 763 segments of 65536, primes: 22,929 segment, 2,978,134 medium, 99,885,392 large
+GPUSieve(): L2 cache 49152 KB => batch size 4 (6104 KB composite each)
+
+
+SIEVE Timings:
+	sieves : 5120971 (23.116/second, 8.5% of total time)
+	avg prime: 2,099,997,837
+	total active: 24,744,926,489,001, unknown: 3,368,827,097,691 (13.61%)
+	active / run: 4,832,077, unknown / run: 657,849
+	---------------------------------------
+	total time            : 18789.8 seconds (0.0037/sieve, 0.037 secs/billion)
+	finalize time ( 0.0%) : 0.5 seconds (0.0000/sieve)
+
+GPUSieve Timings
+	total sieving time: 17661.9 seconds / 5120971 sieves = 3.45 ms / sieve
+	batches: 1282908 (max batch size 4), 3.99 sieves / batch
+	(kernels not timed individually, GPU time is included in finalize / copy)
+	finalize: 17610.860 seconds (99.7%)   3.439 ms / sieve
+
+GPU Timings (221522 seconds):
+	m               : 1,661,500,000,000 (7,500,369/sec)
+	m processed     : 345,246,753,248 (1,558,518/sec)
+	total tests     : 3,125,582,146,714 (10.9% prime) (14,109,551/sec)
+	total batches   : 193,190,793 (0.00115 secs/batch)
+	overflowed      : 5,506,380,457 (1.6% of ranges)
+	batch fill %    : 98.7% (% fill), 2.6% (% partial batch)
+	waiting 4 sieve : 186.0 seconds (0.1%) 16615 count
+```
+
+```
+./gap_search_primorial -p 701 -d 2310 --minc 10'000'000 --max-prime 2000 --min-merit 30.0 --cpu-fraction 0.016 --cpu-threads 3 --mstart=13290117080489
+```
+
+```
+TESTING PRIMES ON GPU
+BITS=1024
+PRP/BATCH=16384
+THREADS/PRP=2
+GPU_BATCHES=3
+
+GPU Timings (155 seconds):
+	m               : 50,000,000 (322,953/sec)
+	m processed     : 10,389,611 (67,107/sec)
+	total tests     : 192,308,794 (5.3% prime) (1,242,137/sec)
+	total batches   : 13,145 (0.01178 secs/batch)
+```
+
+
 ## Aug 17
 
 This has five records in 2B ~5-6minutes
